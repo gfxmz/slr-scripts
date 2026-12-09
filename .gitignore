@@ -1,0 +1,43 @@
+# --- Your data: never commit it ---
+# Scopus exports (Scopus terms do not allow redistributing exported records)
+data/*
+!data/.gitkeep
+
+# Downloaded articles and logs (full texts are copyrighted even when Open Access)
+*.pdf
+*.part
+pdf/
+pdf-*/
+downloaded_pdfs/
+results/
+test-run/
+screening/
+download_log.csv
+missing_articles.csv
+abstracts.csv
+to_fetch_manually.csv
+run.log
+*.log
+
+# Local clones / leftovers
+slr-scripts/
+
+# --- Secrets ---
+.env
+.env.*
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.ipynb_checkpoints/
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+.claude/
+.DS_Store
+Thumbs.db
+desktop.ini
