@@ -5,11 +5,12 @@ oa-slr-metadata.py
 Part of oa-slr-tools (https://github.com/gfxmz/slr-scripts)
 
 Turns a plain DOI list into a Scopus-export-style bibliometric CSV. For every
-DOI it queries the free CrossRef and OpenAlex APIs (and, with an optional
-institutional API key, Scopus itself) and collects: authors, title, year,
+DOI it queries the free CrossRef and OpenAlex APIs (and, with optional keys,
+Scopus itself and CORE) and collects: authors, title, year,
 source, volume/issue/pages, citation count, document type, publication stage,
 Open Access status, abstract, affiliations, keywords, funders, FWCI, license,
-external IDs and more.
+external IDs and more. CORE (free key, core.ac.uk) acts as a gap-filler from
+OA repository copies - useful for theses, reports and non-English literature.
 
 The output uses Scopus column names ("Authors", "Title", "Year", "Source
 title", "Cited by", "Document Type", "Open Access", "DOI", ...), so it can be
@@ -52,7 +53,9 @@ import requests
 CROSSREF_URL = "https://api.crossref.org/works/{doi}"
 OPENALEX_URL = "https://api.openalex.org/works/doi:{doi}"
 SCOPUS_URL = "https://api.elsevier.com/content/abstract/doi/{doi}"
+CORE_SEARCH_URL = "https://api.core.ac.uk/v3/search/works/"  # trailing slash: without it CORE redirects
 REQUEST_DELAY_SEC = 1.0  # delay between requests to be polite to the free APIs
+CORE_DELAY_SEC = 2.0  # CORE free tier: 5 single requests per 10 seconds
 
 # Output columns: Scopus-export names first, then extra bibliometrics.
 COLUMNS = [
@@ -62,7 +65,7 @@ COLUMNS = [
     "Publisher", "ISSN", "eISSN", "ISBN", "Language", "Abstract",
     "Keywords", "Funders", "FWCI", "Citation percentile", "Citations (CrossRef)",
     "References count", "License", "OA link", "OpenAlex ID", "PMID", "PMCID",
-    "arXiv ID", "Metadata sources", "Lookup notes",
+    "arXiv ID", "CORE ID", "Metadata sources", "Lookup notes",
 ]
 
 OPENALEX_TYPE_MAP = {
@@ -100,6 +103,15 @@ OA_STATUS_MAP = {
     "green": "All Open Access; Green Open Access",
     "bronze": "All Open Access; Bronze Open Access",
     "closed": "",
+}
+CORE_TYPE_MAP = {
+    "research": "Article", "article": "Article", "thesis": "Thesis",
+    "dissertation": "Thesis", "preprint": "Preprint", "report": "Report",
+    "workingPaper": "Report", "book": "Book", "bookPart": "Book chapter",
+    "review": "Review", "conferenceObject": "Conference paper",
+    "presentation": "Conference paper", "dataset": "Dataset",
+    "software": "Dataset", "patent": "Note", "lecture": "Note",
+    "annotation": "Note", "other": "Note",
 }
 
 
@@ -264,12 +276,64 @@ def fetch_scopus(doi, ctx):
         return None, f"Scopus: lookup failed ({e})"
 
 
-def build_row(doi, cr, oa, sc):
-    """Merges the three sources into one Scopus-style row.
-    Priority: Scopus (if given) > CrossRef (publisher-deposited) > OpenAlex."""
+def fetch_core(doi, ctx):
+    """Optional: needs a free CORE API key (core.ac.uk). CORE aggregates OA
+    repository copies - a gap-filler for records CrossRef/OpenAlex miss
+    (theses, reports, non-English literature). No citation index of its own."""
+    if not ctx.get("core_api_key") or ctx.get("core_disabled"):
+        return None, None
+    try:
+        resp = ctx["session"].get(
+            CORE_SEARCH_URL,
+            params={"q": f'doi:"{doi}"', "limit": 5, "exclude": "fullText"},
+            headers={"Authorization": f"Bearer {ctx['core_api_key']}"},
+            timeout=20,
+        )
+        if resp.status_code in (401, 403):
+            ctx["core_disabled"] = True
+            return None, f"CORE: HTTP {resp.status_code} (key rejected) - skipping CORE for this run"
+        if resp.status_code != 200:
+            return None, f"CORE: HTTP {resp.status_code}"
+        results = resp.json().get("results") or []
+        if not results:
+            return None, "CORE: not found"
+        # prefer the result whose DOI matches exactly
+        for r in results:
+            if normalize_doi(r.get("doi") or "") == doi:
+                return r, None
+        return results[0], None
+    except Exception as e:
+        return None, f"CORE: lookup failed ({e})"
+
+
+def core_authors(work):
+    """CORE author names arrive as 'Given Family' or 'Family, Given' strings."""
+    scopus, full = [], []
+    for a in work.get("authors") or []:
+        name = a.get("name") if isinstance(a, dict) else str(a)
+        name = (name or "").strip()
+        if not name:
+            continue
+        full.append(name)
+        if "," in name:
+            family, _, given = name.partition(",")
+            scopus.append(f"{family.strip()} {initials(given)}".strip())
+        else:
+            parts = name.split()
+            if len(parts) >= 2:
+                scopus.append(f"{parts[-1]} {initials(' '.join(parts[:-1]))}")
+            else:
+                scopus.append(name)
+    return ", ".join(scopus), ", ".join(full)
+
+
+def build_row(doi, cr, oa, sc, co=None):
+    """Merges the sources into one Scopus-style row.
+    Priority: Scopus (if given) > CrossRef (publisher-deposited) > OpenAlex > CORE (gap-filler)."""
     cr = cr or {}
     oa = oa or {}
     sc = sc or {}
+    co = co or {}
     notes = []
 
     # --- Authors / affiliations ---
@@ -277,6 +341,8 @@ def build_row(doi, cr, oa, sc):
     oa_authors, oa_full, affiliations = authors_from_openalex(oa.get("authorships"))
     authors = cr_authors or oa_authors
     full_names = cr_full or oa_full
+    if not authors and co:
+        authors, full_names = core_authors(co)
 
     # --- Title / year / source ---
     title = strip_tags((cr.get("title") or [""])[0])
@@ -284,13 +350,17 @@ def build_row(doi, cr, oa, sc):
     if subtitle:
         title = f"{title}: {subtitle}"
     if not title:
-        title = oa.get("display_name") or ""
+        title = oa.get("display_name") or co.get("title") or ""
     year = crossref_year(cr) or oa.get("publication_year")
+    if not year and co:
+        year = co.get("yearPublished") or str(co.get("publishedDate") or "")[:4] or None
     if sc.get("coverDate"):
         year = str(sc["coverDate"])[:4]
+    core_journal = ((co.get("journals") or [{}])[0] or {}).get("title") or ""
     source_title = ((cr.get("container-title") or [""])[0]
                     or (cr.get("event") or {}).get("name")
                     or ((oa.get("primary_location") or {}).get("source") or {}).get("display_name")
+                    or core_journal
                     or sc.get("publicationName") or "")
     if sc.get("publicationName"):
         source_title = sc["publicationName"]
@@ -310,6 +380,9 @@ def build_row(doi, cr, oa, sc):
         cited_by = oa.get("cited_by_count")
     if cited_by in (None, ""):
         cited_by = cr.get("is-referenced-by-count")
+    if cited_by in (None, "") and co.get("citationCount"):
+        cited_by = co["citationCount"]
+        notes.append("Citation count from CORE (MAG enrichment, may be outdated)")
     cited_cr = cr.get("is-referenced-by-count")
 
     # --- Types / stage / OA ---
@@ -317,7 +390,9 @@ def build_row(doi, cr, oa, sc):
     cr_type = cr.get("type") or ""
     doc_type = (sc.get("subtypeDescription")
                 or OPENALEX_TYPE_MAP.get(oa_type)
-                or CROSSREF_TYPE_MAP.get(cr_type) or "Note")
+                or CROSSREF_TYPE_MAP.get(cr_type)
+                or CORE_TYPE_MAP.get(co.get("documentType") or "")
+                or "Note")
     oa_source = ((oa.get("primary_location") or {}).get("source") or {}).get("type") or ""
     source_kind = OPENALEX_SOURCE_MAP.get(oa_source) or CROSSREF_SOURCE_MAP.get(cr_type) or "Other"
     if source_kind == "Conference Proceedings" and doc_type == "Article":
@@ -329,17 +404,27 @@ def build_row(doi, cr, oa, sc):
                                         for lic in cr.get("license") or []):
         oa_string = "All Open Access; Gold Open Access"
         notes.append("OA inferred from a Creative Commons license (no OpenAlex record)")
+    if not oa_string and co:
+        oa_string = "All Open Access; Green Open Access"
+        notes.append("OA type inferred from a CORE repository copy")
 
     # --- Identifiers ---
     ids = oa.get("ids") or {}
     pmid = (ids.get("pmid") or "").replace("https://pubmed.ncbi.nlm.nih.gov/", "")
     pmcid = (ids.get("pmcid") or "").replace("https://www.ncbi.nlm.nih.gov/pmc/articles/", "")
+    if not pmid:
+        pmid = co.get("pubmedId") or ""
+    arxiv_id = arxiv_from_locations(oa) or co.get("arxivId") or ""
 
     # --- Abstract / keywords / funders ---
-    abstract = strip_tags(cr.get("abstract")) or abstract_from_inverted(oa.get("abstract_inverted_index"))
+    abstract = (strip_tags(cr.get("abstract"))
+                or abstract_from_inverted(oa.get("abstract_inverted_index"))
+                or strip_tags(co.get("abstract") or co.get("abstractText")))
     keywords = "; ".join(k.get("display_name") or "" for k in oa.get("keywords") or [])
     if not keywords:
         keywords = "; ".join(cr.get("subject") or [])
+    if not keywords:
+        keywords = co.get("fieldOfStudy") or ""
     funders = "; ".join(
         f"{g.get('funder_display_name') or ''} ({g.get('award') or ''})".strip(" ()")
         for g in oa.get("grants") or []
@@ -357,13 +442,18 @@ def build_row(doi, cr, oa, sc):
     if not issn:
         issn = oa_source_obj.get("issn_l") or "; ".join(oa_source_obj.get("issn") or [])
     isbn = "; ".join(cr.get("ISBN") or [])
-    publisher = cr.get("publisher") or oa_source_obj.get("host_organization_name") or ""
+    publisher = cr.get("publisher") or oa_source_obj.get("host_organization_name") or co.get("publisher") or ""
     language = cr.get("language") or oa.get("language") or ""
+    if not language and co:
+        lang = co.get("language")
+        language = (lang.get("code") if isinstance(lang, dict) else lang) or ""
     licenses = cr.get("license") or []
     license_url = "; ".join(dict.fromkeys(lic.get("URL") or "" for lic in licenses)) or (oa.get("license") or "")
 
     best_oa = oa.get("best_oa_location") or {}
     oa_link = best_oa.get("pdf_url") or best_oa.get("landing_page_url") or ""
+    if not oa_link and co:
+        oa_link = co.get("downloadUrl") or (co.get("sourceFulltextUrls") or [""])[0] or ""
 
     percentile = (oa.get("citation_normalized_percentile") or {}).get("value")
 
@@ -374,6 +464,8 @@ def build_row(doi, cr, oa, sc):
         sources_used.append("OpenAlex")
     if sc:
         sources_used.append("Scopus")
+    if co:
+        sources_used.append("CORE")
     if not sources_used:
         notes.append("DOI not found in any source")
 
@@ -390,7 +482,7 @@ def build_row(doi, cr, oa, sc):
         "Citations (CrossRef)": cited_cr, "References count": cr.get("reference-count"),
         "License": license_url, "OA link": oa_link,
         "OpenAlex ID": ids.get("openalex") or "", "PMID": pmid, "PMCID": pmcid,
-        "arXiv ID": arxiv_from_locations(oa),
+        "arXiv ID": arxiv_id, "CORE ID": co.get("id") or "",
         "Metadata sources": "; ".join(sources_used), "Lookup notes": "; ".join(notes),
     }
 
@@ -440,17 +532,26 @@ def main():
     parser.add_argument("--scopus-api-key", default=os.environ.get("SCOPUS_API_KEY"),
                         help="Optional Elsevier/Scopus API key (institutional access). Fills EID and the "
                              "authoritative Scopus citation count and document type (or set SCOPUS_API_KEY)")
+    parser.add_argument("--core-api-key", default=os.environ.get("CORE_API_KEY"),
+                        help="Optional free CORE API key (core.ac.uk/services/api). Adds CORE as a "
+                             "gap-filling metadata source for repository copies (or set CORE_API_KEY)")
     parser.add_argument("--resume", action="store_true",
                         help="Skip DOIs already present in the output CSV and keep their rows")
     args = parser.parse_args()
 
     session = requests.Session()
     session.headers.update({"User-Agent": "Mozilla/5.0 (compatible; oa-slr-tools/1.0)"})
-    ctx = {"session": session, "email": args.email, "scopus_api_key": args.scopus_api_key}
+    ctx = {"session": session, "email": args.email,
+           "scopus_api_key": args.scopus_api_key, "core_api_key": args.core_api_key}
     if args.scopus_api_key:
         print("Scopus API key given - EID and Scopus citation counts will be filled where available.")
     else:
-        print("Note: no Scopus API key - EID stays empty; citation counts come from OpenAlex/CrossRef.\n")
+        print("Note: no Scopus API key - EID stays empty; citation counts come from OpenAlex/CrossRef.")
+    if args.core_api_key:
+        print("CORE API key given - CORE will fill metadata gaps from repository copies.")
+    else:
+        print("Note: no CORE API key - CORE will be skipped (free key: core.ac.uk/services/api).")
+    print()
 
     dois = read_dois(args.folder)
 
@@ -470,7 +571,7 @@ def main():
 
     atexit.register(save_progress)
 
-    found_cr = found_oa = found_sc = not_found = 0
+    found_cr = found_oa = found_sc = found_core = not_found = 0
     total = len(dois)
     for i, doi in enumerate(dois, start=1):
         if i % 10 == 0:
@@ -486,9 +587,12 @@ def main():
         sc, sc_note = fetch_scopus(doi, ctx)
         if sc is not None or sc_note:
             time.sleep(REQUEST_DELAY_SEC)
+        co, co_note = fetch_core(doi, ctx)
+        if co is not None or co_note:
+            time.sleep(CORE_DELAY_SEC)
 
-        row = build_row(doi, cr, oa, sc)
-        lookup_notes = "; ".join(n for n in (cr_note, oa_note, sc_note) if n)
+        row = build_row(doi, cr, oa, sc, co)
+        lookup_notes = "; ".join(n for n in (cr_note, oa_note, sc_note, co_note) if n)
         if lookup_notes:
             row["Lookup notes"] = "; ".join(x for x in (row["Lookup notes"], lookup_notes) if x)
         rows.append(row)
@@ -496,7 +600,8 @@ def main():
         found_cr += bool(cr)
         found_oa += bool(oa)
         found_sc += bool(sc)
-        if not cr and not oa and not sc:
+        found_core += bool(co)
+        if not cr and not oa and not sc and not co:
             not_found += 1
         title = (row["Title"] or "(no title)")[:70]
         print(f"[{i}/{total}] {doi} -> {title} ({row['Year'] or '?'}) "
@@ -510,6 +615,8 @@ def main():
     print(f"Found in OpenAlex:            {found_oa}")
     if args.scopus_api_key:
         print(f"Found in Scopus:              {found_sc}")
+    if args.core_api_key:
+        print(f"Found in CORE:                {found_core}")
     print(f"Not found in any source:      {not_found}")
     print(f"\nBibliometric data saved to: {args.output}")
     print("You can now download the full texts with:")

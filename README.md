@@ -133,7 +133,7 @@ Requests are rate-limited (1 s delay) and retried with backoff on 429/5xx, to be
 
 ## Bibliometric metadata from a DOI list (`oa-slr-metadata.py`)
 
-`oa-slr-metadata.py` reconstructs a **Scopus-export-style bibliometric CSV from a plain DOI list**: authors, title, year, source, volume/issue/pages, citation count, document type, publication stage, Open Access status — plus abstract, affiliations, keywords, funders, FWCI, citation percentile, license, OA link and external IDs (OpenAlex, PMID, PMCID, arXiv).
+`oa-slr-metadata.py` reconstructs a **Scopus-export-style bibliometric CSV from a plain DOI list**: authors, title, year, source, volume/issue/pages, citation count, document type, publication stage, Open Access status — plus abstract, affiliations, keywords, funders, FWCI, citation percentile, license, OA link and external IDs (OpenAlex, PMID, PMCID, arXiv, CORE). With a free [CORE](https://core.ac.uk/services/api) key it also fills metadata gaps from OA repository copies — valuable for theses, reports and non-English literature.
 
 ```bash
 python oa-slr-metadata.py --folder dois --email you@email.com --output dois/bibliometrics.csv
@@ -142,7 +142,8 @@ python oa-slr-metadata.py --folder dois --email you@email.com --output dois/bibl
 - **Input:** CSV files with a `DOI` column, or TXT files with one DOI per line. Plain DOIs and `https://doi.org/...` URLs both work; duplicates are removed.
 - **Output:** one row per DOI with Scopus column names (`Authors`, `Title`, `Year`, `EID`, `Source title`, `Volume`, `Issue`, `Pages`, `Cited by`, `Source`, `Document Type`, `Publication Stage`, `DOI`, `Open Access`, …) plus extra bibliometric columns.
 - **`--resume`** skips DOIs already in the output CSV; progress is saved every 10 records and on exit, so Ctrl+C loses nothing.
-- Roughly **2–3 s per DOI** (polite 1 s delays between API requests).
+- **`--core-api-key KEY`** (or env `CORE_API_KEY`) enables CORE as a gap-filling source — the same free key the downloader uses. **`--scopus-api-key`** (or env `SCOPUS_API_KEY`) adds EID and authoritative Scopus counts.
+- Roughly **2–3 s per DOI** (polite 1 s delays between API requests; 2 s for CORE's free-tier rate limit).
 
 ### The two scripts together
 
@@ -162,8 +163,9 @@ PDFs then get proper `Citations_Year_Title_Authors.pdf` names, and all metadata 
 | Authors, title, year, source title, volume/issue/pages, article number, publisher, ISSN/ISBN, language, license, abstract, reference count, CrossRef citation count | [CrossRef](https://api.crossref.org) | no (email) |
 | "Cited by", Open Access status, document type, affiliations, keywords, funders, FWCI, citation percentile, OpenAlex/PMID/PMCID/arXiv IDs, OA link | [OpenAlex](https://openalex.org) | no (email) |
 | **EID**, authoritative Scopus citation count, exact document type, publication stage | [Scopus API](https://dev.elsevier.com) (optional) | **yes** — institutional (`--scopus-api-key` or env `SCOPUS_API_KEY`) |
+| Gap-filling: title, authors, year, abstract, publisher, journal, language, document type, repository OA link, CORE ID (only for fields the sources above left empty) | [CORE](https://core.ac.uk/services/api) (optional) | yes, free (`--core-api-key` or env `CORE_API_KEY`) |
 
-Priority: Scopus (when a key is given) → CrossRef (publisher-deposited) → OpenAlex.
+Priority: Scopus (when a key is given) → CrossRef (publisher-deposited) → OpenAlex → CORE (gap-filler). CORE never overrides data from the higher-priority sources.
 
 ### Important notes
 
@@ -172,6 +174,7 @@ Priority: Scopus (when a key is given) → CrossRef (publisher-deposited) → Op
 - **Publication Stage** is a best-effort heuristic without Scopus: `Preprint` / `Article in Press` (online-first, no volume/pages yet) / `Final`.
 - **Open Access** uses Scopus-style labels (`All Open Access; Gold Open Access`, `… Green …`, `… Hybrid Gold …`, `… Bronze …`, `… Diamond …`), so the downloader's `--oa-types` filter works on the reconstructed CSV.
 - **arXiv DOIs** (`10.48550/arXiv.*`) are registered with DataCite, not CrossRef — OpenAlex covers them, so they still get full metadata.
+- **CORE only knows OA repository copies** — it won't find a paywalled paper with no repository deposit, and it has no citation index of its own. Its occasional `citationCount` (a Microsoft Academic Graph enrichment) is used only as a last resort and flagged in `Lookup notes`; when CORE is the only OA evidence, the Open Access label is inferred as Green and flagged too.
 - DOIs not found in any source still get a row, with the reason in `Lookup notes`.
 
 ## Meta-prompts for RAG notebooks (`prompts/`)
