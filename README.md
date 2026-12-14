@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
-A command-line tool for researchers doing **systematic literature reviews (SLR)** and bibliometric analyses. It takes your **Scopus search export (CSV)** — or **any CSV with a DOI column, even a plain DOI list** — applies your screening criteria, and automatically downloads the full texts (PDFs) of every article that has a **legal Open Access copy** — so you can start reading and screening instead of clicking through publisher pages one by one. The repository also covers the next stage of a review: **meta-prompts for synthesizing the downloaded corpus** in a RAG notebook such as NotebookLM (see [`prompts/`](#meta-prompts-for-rag-notebooks-prompts)).
+A command-line tool for researchers doing **systematic literature reviews (SLR)** and bibliometric analyses. It takes your **Scopus search export (CSV)** — or **any CSV with a DOI column, even a plain DOI list** — applies your screening criteria, and automatically downloads the full texts (PDFs) of every article that has a **legal Open Access copy** — so you can start reading and screening instead of clicking through publisher pages one by one. A companion script, **`oa-slr-metadata.py`**, reconstructs a full Scopus-style bibliometric record from a bare DOI list (see [below](#bibliometric-metadata-from-a-doi-list-oa-slr-metadatapy)). The repository also covers the next stage of a review: **meta-prompts for synthesizing the downloaded corpus** in a RAG notebook such as NotebookLM (see [`prompts/`](#meta-prompts-for-rag-notebooks-prompts)).
 
 > The tool downloads **only** content that its sources report as legally Open Access (publisher OA, institutional/subject repositories, PubMed Central, arXiv). It does not bypass paywalls, bot protection or captchas. Articles it cannot obtain are listed in `missing_articles.csv`, ready for interlibrary loan or a copy request to the authors.
 
@@ -39,7 +39,7 @@ pip install -r requirements.txt
 
 ## Quick start
 
-> **Best workflow: a full Scopus export.** Export your search results from Scopus with the `DOI`, `Open Access`, `Title`, `Authors`, `Year` and `Cited by` fields — the metadata gives readable, citation-sorted file names and enables all filters. **A plain DOI list is also fine** (see [below](#a-plain-doi-list-no-scopus-export-needed)) — you only lose the metadata-based naming and filters, not the downloads.
+> **Best workflow: a full Scopus export.** Export your search results from Scopus with the `DOI`, `Open Access`, `Title`, `Authors`, `Year` and `Cited by` fields — the metadata gives readable, citation-sorted file names and enables all filters. **A plain DOI list is also fine** (see [below](#a-plain-doi-list-no-scopus-export-needed)) — and if you run [`oa-slr-metadata.py`](#bibliometric-metadata-from-a-doi-list-oa-slr-metadatapy) first, it reconstructs the Scopus-style metadata for you, so you lose nothing but the Scopus-proprietary fields (EID, exact Scopus citation counts).
 
 Put your Scopus exports in `data/`, then:
 
@@ -72,7 +72,7 @@ DOI
 python oa-slr-tools.py --folder dois --output-dir pdfs --email you@email.com
 ```
 
-Without `Title`/`Authors`/`Year`/`Cited by` columns, files get fallback names (`00000_no_year_article_N.pdf`); add those columns if you want readable, citation-sorted file names. Metadata filters that need a missing column are skipped with a warning; abstracts and keyword filters still work (they fetch abstracts by DOI).
+Without `Title`/`Authors`/`Year`/`Cited by` columns, files get fallback names (`00000_no_year_article_N.pdf`); add those columns if you want readable, citation-sorted file names — or let [`oa-slr-metadata.py`](#bibliometric-metadata-from-a-doi-list-oa-slr-metadatapy) reconstruct them from the DOIs automatically. Metadata filters that need a missing column are skipped with a warning; abstracts and keyword filters still work (they fetch abstracts by DOI).
 
 ### Resuming a run
 
@@ -131,6 +131,49 @@ For articles no open source has: request them via your library (**interlibrary l
 
 Requests are rate-limited (1 s delay) and retried with backoff on 429/5xx, to be polite to the free APIs.
 
+## Bibliometric metadata from a DOI list (`oa-slr-metadata.py`)
+
+`oa-slr-metadata.py` reconstructs a **Scopus-export-style bibliometric CSV from a plain DOI list**: authors, title, year, source, volume/issue/pages, citation count, document type, publication stage, Open Access status — plus abstract, affiliations, keywords, funders, FWCI, citation percentile, license, OA link and external IDs (OpenAlex, PMID, PMCID, arXiv).
+
+```bash
+python oa-slr-metadata.py --folder dois --email you@email.com --output dois/bibliometrics.csv
+```
+
+- **Input:** CSV files with a `DOI` column, or TXT files with one DOI per line. Plain DOIs and `https://doi.org/...` URLs both work; duplicates are removed.
+- **Output:** one row per DOI with Scopus column names (`Authors`, `Title`, `Year`, `EID`, `Source title`, `Volume`, `Issue`, `Pages`, `Cited by`, `Source`, `Document Type`, `Publication Stage`, `DOI`, `Open Access`, …) plus extra bibliometric columns.
+- **`--resume`** skips DOIs already in the output CSV; progress is saved every 10 records and on exit, so Ctrl+C loses nothing.
+- Roughly **2–3 s per DOI** (polite 1 s delays between API requests).
+
+### The two scripts together
+
+The output uses Scopus column names, so it feeds straight into the downloader — a bare DOI list becomes a full Scopus-style workflow:
+
+```bash
+python oa-slr-metadata.py --folder dois --email you@email.com --output dois/bibliometrics.csv
+python oa-slr-tools.py --folder dois --email you@email.com --include-non-oa
+```
+
+PDFs then get proper `Citations_Year_Title_Authors.pdf` names, and all metadata filters (`--year-from`, `--doc-types`, `--min-citations`, `--oa-types`, …) work on the reconstructed data.
+
+### Where each field comes from
+
+| Fields | Source | Key? |
+|---|---|---|
+| Authors, title, year, source title, volume/issue/pages, article number, publisher, ISSN/ISBN, language, license, abstract, reference count, CrossRef citation count | [CrossRef](https://api.crossref.org) | no (email) |
+| "Cited by", Open Access status, document type, affiliations, keywords, funders, FWCI, citation percentile, OpenAlex/PMID/PMCID/arXiv IDs, OA link | [OpenAlex](https://openalex.org) | no (email) |
+| **EID**, authoritative Scopus citation count, exact document type, publication stage | [Scopus API](https://dev.elsevier.com) (optional) | **yes** — institutional (`--scopus-api-key` or env `SCOPUS_API_KEY`) |
+
+Priority: Scopus (when a key is given) → CrossRef (publisher-deposited) → OpenAlex.
+
+### Important notes
+
+- **EID is Scopus-proprietary.** No free API provides it; the column stays empty unless you give a Scopus API key (institutional access to the Elsevier API).
+- **Citation counts differ by index.** Without a Scopus key, `Cited by` is OpenAlex's count (CrossRef as fallback); Scopus has its own proprietary index, so numbers won't match a Scopus export exactly. `Citations (CrossRef)` is kept alongside for transparency.
+- **Publication Stage** is a best-effort heuristic without Scopus: `Preprint` / `Article in Press` (online-first, no volume/pages yet) / `Final`.
+- **Open Access** uses Scopus-style labels (`All Open Access; Gold Open Access`, `… Green …`, `… Hybrid Gold …`, `… Bronze …`, `… Diamond …`), so the downloader's `--oa-types` filter works on the reconstructed CSV.
+- **arXiv DOIs** (`10.48550/arXiv.*`) are registered with DataCite, not CrossRef — OpenAlex covers them, so they still get full metadata.
+- DOIs not found in any source still get a row, with the reason in `Lookup notes`.
+
 ## Meta-prompts for RAG notebooks (`prompts/`)
 
 The repository also includes **meta-prompts for the synthesis stage** of a literature review — instruction documents for RAG notebook tools such as **Google NotebookLM**, where you upload the downloaded PDFs as sources and let the model synthesize them.
@@ -161,7 +204,8 @@ The prompts are topic-specific examples, but their structure — parameters, int
 
 ```
 slr-scripts/
-├── oa-slr-tools.py                the tool
+├── oa-slr-tools.py                full-text downloader (Scopus export or DOI list)
+├── oa-slr-metadata.py             DOI list -> Scopus-style bibliometric CSV
 ├── requirements.txt               Python dependencies
 ├── prompts/                       meta-prompts for RAG notebooks (NotebookLM)
 │   ├── dark_markets_meta-analysis.md / .xml
