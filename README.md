@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
-A command-line tool for researchers doing **systematic literature reviews (SLR)** and bibliometric analyses. It takes your **Scopus search export (CSV)**, applies your screening criteria, and automatically downloads the full texts (PDFs) of every article that has a **legal Open Access copy** — so you can start reading and screening instead of clicking through publisher pages one by one.
+A command-line tool for researchers doing **systematic literature reviews (SLR)** and bibliometric analyses. It takes your **Scopus search export (CSV)**, applies your screening criteria, and automatically downloads the full texts (PDFs) of every article that has a **legal Open Access copy** — so you can start reading and screening instead of clicking through publisher pages one by one. The repository also covers the next stage of a review: **meta-prompts for synthesizing the downloaded corpus** in a RAG notebook such as NotebookLM (see [`prompts/`](#meta-prompts-for-rag-notebooks-prompts)).
 
 > The tool downloads **only** content that its sources report as legally Open Access (publisher OA, institutional/subject repositories, PubMed Central, arXiv). It does not bypass paywalls, bot protection or captchas. Articles it cannot obtain are listed in `missing_articles.csv`, ready for interlibrary loan or a copy request to the authors.
 
@@ -110,12 +110,42 @@ For articles no open source has: request them via your library (**interlibrary l
 
 Requests are rate-limited (1 s delay) and retried with backoff on 429/5xx, to be polite to the free APIs.
 
+## Meta-prompts for RAG notebooks (`prompts/`)
+
+The repository also includes **meta-prompts for the synthesis stage** of a literature review — instruction documents for RAG notebook tools such as **Google NotebookLM**, where you upload the downloaded PDFs as sources and let the model synthesize them.
+
+Three example meta-prompts are provided (from a research project on dark markets), each in two formats with identical content:
+
+| Prompt | What it produces |
+|---|---|
+| `dark_markets_meta-analysis` | Systematic review and meta-analytic synthesis: descriptive map of the corpus, standardized extraction codebook, comparability groups, effect-direction synthesis, risk-of-bias and certainty-of-evidence appraisal, evidence gap map, extraction sheets, CSV coding data and APA/BibTeX bibliography |
+| `dark_markets_theories_and_paradigms_review` | Critical map of the theoretical landscape: theories and paradigms used, their origins, how they are operationalised, empirical support and counter-evidence, debates, and paths to an integrated conceptual framework |
+| `dark_markets_methodology_review` | Methodological review: research designs, data collection and cleaning, measurement, analysis, validation, ethical and legal handling — with technical parameters, sample sizes and reported limitations |
+
+- **`.md`** — Markdown, for pasting into a chat or uploading as a notebook source.
+- **`.xml`** — the same instructions in a structured XML format, for tools that prefer marked-up input.
+
+**How to use them (NotebookLM-style workflow):**
+
+1. Download your corpus with `scopus-oa-downloader.py` (the PDFs land in your output folder).
+2. Create a notebook and upload the PDFs as sources.
+3. Upload **one** meta-prompt file as an additional source. Each file starts with a notice — *"TASK INSTRUCTIONS — NOT A SCIENTIFIC SOURCE"* — telling the model to treat it as instructions only, never to cite it or count it as literature.
+4. In the chat, ask the notebook to follow the instruction document (e.g. "Follow the task instructions and produce Part I"). The prompts support partial outputs and continuation (`[CONTINUED — type: continue from chapter / sheet X]`) for long syntheses.
+
+**Built-in scholarly-integrity rules** (shared by all three prompts): use only the attached sources; fabricate nothing (missing data is marked `[NO DATA]`, unknown pages `[PAGE UNKNOWN]`); copy numbers exactly with units, periods and page references; mark computed values `[COMPUTED]` and the model's own synthesis `[SYNTHESIS]` / `[APPRAISAL]` / `[INTERPRETATION]`; verbatim quotations with page numbers; APA 7 citations for every claim; flag shared datasets so they are not counted as independent evidence.
+
+The prompts are topic-specific examples, but their structure — parameters, integrity rules, codebook, output structure — can be adapted to any review topic by editing the `PARAMETERS` section and the topic-specific codebook/outcome sections.
+
 ## Repository layout
 
 ```
 NEW/
 ├── scopus-oa-downloader.py        the tool
 ├── requirements.txt               Python dependencies
+├── prompts/                       meta-prompts for RAG notebooks (NotebookLM)
+│   ├── dark_markets_meta-analysis.md / .xml
+│   ├── dark_markets_theories_and_paradigms_review.md / .xml
+│   └── dark_markets_methodology_review.md / .xml
 ├── examples/
 │   └── sample_scopus_export.csv   4 records for a test run
 ├── data/                          put your Scopus exports here (ignored by git)
