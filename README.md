@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
-A command-line tool for researchers doing **systematic literature reviews (SLR)** and bibliometric analyses. It takes your **Scopus search export (CSV)** — or **any CSV with a DOI column, even a plain DOI list** — applies your screening criteria, and automatically downloads the full texts (PDFs) of every article that has a **legal Open Access copy** — so you can start reading and screening instead of clicking through publisher pages one by one. A companion script, **`oa-slr-metadata.py`**, reconstructs a full Scopus-style bibliometric record from a bare DOI list (see [below](#bibliometric-metadata-from-a-doi-list-oa-slr-metadatapy)). The repository also covers the next stage of a review: **meta-prompts for synthesizing the downloaded corpus** in a RAG notebook such as NotebookLM (see [`prompts/`](#meta-prompts-for-rag-notebooks-prompts)).
+A command-line tool for researchers doing **systematic literature reviews (SLR)** and bibliometric analyses. It takes your **Scopus search export (CSV)** — or **any CSV with a DOI column, even a plain DOI list** — applies your screening criteria, and automatically downloads the full texts (PDFs) of every article that has a **legal Open Access copy** — so you can start reading and screening instead of clicking through publisher pages one by one. A companion script, **`oa-slr-metadata.py`**, reconstructs a full Scopus-style bibliometric record from a bare DOI list (see [below](#bibliometric-metadata-from-a-doi-list-oa-slr-metadatapy)), and **`snowball.py`** grows the corpus by citation snowballing (see [below](#citation-snowballing-snowballpy)). The repository also covers the next stage of a review: **meta-prompts for synthesizing the downloaded corpus** in a RAG notebook such as NotebookLM (see [`prompts/`](#meta-prompts-for-rag-notebooks-prompts)).
 
 > The tool downloads **only** content that its sources report as legally Open Access (publisher OA, institutional/subject repositories, PubMed Central, arXiv). It does not bypass paywalls, bot protection or captchas. Articles it cannot obtain are listed in `missing_articles.csv`, ready for interlibrary loan or a copy request to the authors.
 
@@ -177,6 +177,74 @@ Priority: Scopus (when a key is given) → CrossRef (publisher-deposited) → Op
 - **CORE only knows OA repository copies** — it won't find a paywalled paper with no repository deposit, and it has no citation index of its own. Its occasional `citationCount` (a Microsoft Academic Graph enrichment) is used only as a last resort and flagged in `Lookup notes`; when CORE is the only OA evidence, the Open Access label is inferred as Green and flagged too.
 - DOIs not found in any source still get a row, with the reason in `Lookup notes`.
 
+## Citation snowballing (`snowball.py`)
+
+`snowball.py` grows your corpus beyond the database search — the classic SLR technique of **citation snowballing**:
+
+- **backward snowballing** — the works each seed article *cites* (its reference list),
+- **forward snowballing** — the works that *cite* each seed article (newer research building on it).
+
+Sources: **OpenAlex** (primary, free, no key) with **Semantic Scholar** as automatic fallback for DOIs OpenAlex doesn't know (`--source semantic-scholar` to use it alone). Only bibliographic metadata is fetched — no full texts are downloaded at this stage.
+
+```bash
+python snowball.py --folder seeds --email you@email.com
+```
+
+Input: CSV files with a `DOI` column (your Scopus export, `bibliometrics.csv`, or a previous `candidates.csv`) or TXT files with one DOI per line.
+
+### The candidate queue
+
+Results land in **`candidates.csv`** — a screening queue with one row per discovered paper:
+
+| Column | Meaning |
+|---|---|
+| `DOI`, `Title`, `Year`, `Authors`, `Cited by` | bibliographic data (Scopus-style author initials) |
+| `Open Access`, `OA link` | OA status label and best open link, when known |
+| `Direction` | `backward`, `forward`, or both (`backward; forward`) |
+| `Seed DOI` | which seed article(s) led to this paper |
+| `Round` | snowballing generation (1, 2, …) |
+| `Source` | `OpenAlex` or `Semantic Scholar` |
+| `Status` | `candidate` — edit to `included` / `excluded` while screening |
+| `Notes` | e.g. `no DOI - resolve manually` (the OpenAlex ID is kept) |
+
+Queue semantics: candidates are **deduplicated** against the seed set and the existing queue; a paper found from several seeds or both directions gets **one merged row** with full provenance. Papers without a DOI are kept (with their OpenAlex ID) rather than silently dropped.
+
+### Options
+
+| Argument | Default | Description |
+|---|---|---|
+| `--direction backward\|forward\|both` | `both` | which snowballing direction(s) to run |
+| `--source auto\|openalex\|semantic-scholar` | `auto` | OpenAlex first, Semantic Scholar fallback |
+| `--max-backward N` | 200 | max references fetched per seed |
+| `--max-forward N` | 200 | max citing works per seed, **most-cited first** |
+| `--output PATH` | `candidates.csv` | queue location |
+| `--resume` | off | keep the queue, skip already-processed seeds (state in `<output>.state.json`), increment the round |
+
+### Iterative snowballing (rounds)
+
+The queue is itself a valid seed input, so you can snowball generation after generation:
+
+```bash
+# round 1: snowball your original seeds
+python snowball.py --folder seeds --email you@email.com
+# screen candidates.csv (Status column), then round 2: snowball the survivors
+python snowball.py --folder . --email you@email.com --resume
+```
+
+Already-queued DOIs are never re-added; new discoveries get `Round` 2, 3, … so you can trace how each paper entered the review. Stop when a round yields few or no new relevant candidates (saturation).
+
+### The full pipeline
+
+```
+Scopus export / DOI list
+   └─► snowball.py            → candidates.csv (screen the queue)
+         └─► oa-slr-metadata.py → bibliometrics.csv (Scopus-style metadata)
+               └─► oa-slr-tools.py → PDFs + download_log.csv + missing_articles.csv
+                     └─► prompts/  → synthesis in NotebookLM
+```
+
+Every stage's output is the next stage's input (all share the `DOI` column). Notes: forward snowballing of highly-cited papers is capped (`--max-forward`) and sorted by citation count, so you get the most influential citing works first; Semantic Scholar without an API key is rate-limited — the script retries with backoff, but OpenAlex is the more reliable workhorse.
+
 ## Meta-prompts for RAG notebooks (`prompts/`)
 
 The repository also includes **meta-prompts for the synthesis stage** of a literature review — instruction documents for RAG notebook tools such as **Google NotebookLM**, where you upload the downloaded PDFs as sources and let the model synthesize them.
@@ -209,6 +277,7 @@ The prompts are topic-specific examples, but their structure — parameters, int
 slr-scripts/
 ├── oa-slr-tools.py                full-text downloader (Scopus export or DOI list)
 ├── oa-slr-metadata.py             DOI list -> Scopus-style bibliometric CSV
+├── snowball.py                    citation snowballing -> candidate queue
 ├── requirements.txt               Python dependencies
 ├── prompts/                       meta-prompts for RAG notebooks (NotebookLM)
 │   ├── dark_markets_meta-analysis.md / .xml

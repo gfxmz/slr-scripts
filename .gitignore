@@ -15,6 +15,9 @@ screening/
 download_log.csv
 missing_articles.csv
 abstracts.csv
+bibliometrics.csv
+candidates.csv
+*.state.json
 run.log
 *.log
 
