@@ -1,4 +1,4 @@
-# scopus-oa-downloader — a tool for systematic literature reviews
+# oa-slr-tools — a tool for systematic literature reviews
 
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -39,21 +39,25 @@ pip install -r requirements.txt
 
 ## Quick start
 
+> **Best workflow: a full Scopus export.** Export your search results from Scopus with the `DOI`, `Open Access`, `Title`, `Authors`, `Year` and `Cited by` fields — the metadata gives readable, citation-sorted file names and enables all filters. **A plain DOI list is also fine** (see [below](#a-plain-doi-list-no-scopus-export-needed)) — you only lose the metadata-based naming and filters, not the downloads.
+
 Put your Scopus exports in `data/`, then:
 
 ```bash
-python scopus-oa-downloader.py --folder data --output-dir pdfs --email you@email.com --include-non-oa
+python oa-slr-tools.py --folder data --output-dir pdfs --email you@email.com --include-non-oa
 ```
 
 Try it first on the bundled sample (4 records):
 
 ```bash
-python scopus-oa-downloader.py --folder examples --output-dir test-run --email you@email.com --include-non-oa
+python oa-slr-tools.py --folder examples --output-dir test-run --email you@email.com --include-non-oa
 ```
 
 > **Tip:** `--include-non-oa` also looks up records Scopus does *not* flag as Open Access. Many of them have a legal green-OA copy (repository, accepted manuscript) that Scopus doesn't know about — for a literature review you usually want this on.
 
 ### A plain DOI list (no Scopus export needed)
+
+A DOI list is a perfectly good input when you already have the DOIs — from a reference list, another database, or a colleague. The Scopus export remains the recommended workflow because its metadata powers file naming and filtering, but nothing about the download itself depends on it.
 
 Any CSV with a `DOI` column works. If there is no `Open Access` column, every record with a DOI is processed automatically (same as `--include-non-oa`):
 
@@ -65,7 +69,7 @@ DOI
 ```
 
 ```bash
-python scopus-oa-downloader.py --folder dois --output-dir pdfs --email you@email.com
+python oa-slr-tools.py --folder dois --output-dir pdfs --email you@email.com
 ```
 
 Without `Title`/`Authors`/`Year`/`Cited by` columns, files get fallback names (`00000_no_year_article_N.pdf`); add those columns if you want readable, citation-sorted file names. Metadata filters that need a missing column are skipped with a warning; abstracts and keyword filters still work (they fetch abstracts by DOI).
@@ -73,7 +77,7 @@ Without `Title`/`Authors`/`Year`/`Cited by` columns, files get fallback names (`
 ### Resuming a run
 
 ```bash
-python scopus-oa-downloader.py --folder data --output-dir pdfs --email you@email.com --include-non-oa --resume
+python oa-slr-tools.py --folder data --output-dir pdfs --email you@email.com --include-non-oa --resume
 ```
 
 Skips articles whose PDF is already in the output folder (verified against `download_log.csv`) and retries everything else.
@@ -98,7 +102,7 @@ Skips articles whose PDF is already in the output folder (verified against `down
 | `--exclude-sources "A,B"` | Exclude journals/sources (substring match) |
 | `--include-keywords / --exclude-keywords` | Keyword filters on title + abstract |
 
-Full list: `python scopus-oa-downloader.py --help`.
+Full list: `python oa-slr-tools.py --help`.
 
 ## Output files
 
@@ -144,7 +148,7 @@ Three example meta-prompts are provided (from a research project on dark markets
 
 **How to use them (NotebookLM-style workflow):**
 
-1. Download your corpus with `scopus-oa-downloader.py` (the PDFs land in your output folder).
+1. Download your corpus with `oa-slr-tools.py` (the PDFs land in your output folder).
 2. Create a notebook and upload the PDFs as sources.
 3. Upload **one** meta-prompt file as an additional source. Each file starts with a notice — *"TASK INSTRUCTIONS — NOT A SCIENTIFIC SOURCE"* — telling the model to treat it as instructions only, never to cite it or count it as literature.
 4. In the chat, ask the notebook to follow the instruction document (e.g. "Follow the task instructions and produce Part I"). The prompts support partial outputs and continuation (`[CONTINUED — type: continue from chapter / sheet X]`) for long syntheses.
@@ -157,7 +161,7 @@ The prompts are topic-specific examples, but their structure — parameters, int
 
 ```
 slr-scripts/
-├── scopus-oa-downloader.py        the tool
+├── oa-slr-tools.py                the tool
 ├── requirements.txt               Python dependencies
 ├── prompts/                       meta-prompts for RAG notebooks (NotebookLM)
 │   ├── dark_markets_meta-analysis.md / .xml

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """
-scopus-oa-downloader.py
------------------------
+oa-slr-tools.py
+---------------
 Part of slr-scripts (https://github.com/gfxmz/slr-scripts)
 
 Reads CSV files from a folder - a Scopus export, or any CSV with a DOI
-column (a plain DOI list works too) - filters records according to
+column (a plain DOI list works too). A full Scopus export is the best
+input: its metadata gives readable, citation-sorted file names and enables
+all filters. A plain DOI list is fine too - files then get fallback names.
+The script filters records according to
 the criteria you specify (year, document type, citation count, Open Access
 type, source, keywords), and then downloads the full text (PDF) of Open
 Access articles using the Unpaywall service (https://unpaywall.org), which
@@ -22,9 +25,9 @@ IMPORTANT: Unpaywall requires an email address in requests (the "polite
 pool") - this is a standard requirement of this free API and does not
 involve any account registration.
 
-Usage (full argument list: python scopus-oa-downloader.py --help):
-    python scopus-oa-downloader.py --folder ./data --output-dir ./downloaded_pdfs --email you@email.com
-    python scopus-oa-downloader.py --folder ./data --email you@email.com --per-csv   # pdf-<name>/ per CSV
+Usage (full argument list: python oa-slr-tools.py --help):
+    python oa-slr-tools.py --folder ./data --output-dir ./downloaded_pdfs --email you@email.com
+    python oa-slr-tools.py --folder ./data --email you@email.com --per-csv   # pdf-<name>/ per CSV
 
 Required libraries:
     pip install -r requirements.txt
@@ -542,7 +545,7 @@ def main():
         except (AttributeError, ValueError):
             pass
 
-    parser = argparse.ArgumentParser(description="Download Open Access articles by DOI (Scopus CSV export)")
+    parser = argparse.ArgumentParser(description="Download Open Access articles by DOI (Scopus export or a plain DOI list)")
     parser.add_argument("--folder", required=True, help="Folder containing the CSV files")
     parser.add_argument("--output-dir", default=None,
                         help="Destination folder for downloaded files (default ./downloaded_pdfs; with --per-csv: the folder in which the pdf-<name> folders are created, default current folder)")
@@ -583,7 +586,7 @@ def main():
         args.output_dir = "." if args.per_csv else "./downloaded_pdfs"
 
     session = requests.Session()
-    session.headers.update({"User-Agent": "Mozilla/5.0 (compatible; OA-downloader/1.0)"})
+    session.headers.update({"User-Agent": "Mozilla/5.0 (compatible; oa-slr-tools/1.0)"})
     ctx = {"session": session, "email": args.email, "core_api_key": args.core_api_key}
     if not args.core_api_key:
         print("Note: no CORE API key given (--core-api-key or CORE_API_KEY) - CORE will be skipped.\n")
