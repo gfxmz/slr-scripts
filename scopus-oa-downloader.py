@@ -4,7 +4,8 @@ scopus-oa-downloader.py
 -----------------------
 Part of slr-scripts (https://github.com/gfxmz/slr-scripts)
 
-Reads CSV files (Scopus export) from a folder, filters records according to
+Reads CSV files from a folder - a Scopus export, or any CSV with a DOI
+column (a plain DOI list works too) - filters records according to
 the criteria you specify (year, document type, citation count, Open Access
 type, source, keywords), and then downloads the full text (PDF) of Open
 Access articles using the Unpaywall service (https://unpaywall.org), which
@@ -631,8 +632,8 @@ def main():
 
 
 def has_required_columns(data):
-    if "Open Access" not in data.columns or "DOI" not in data.columns:
-        print("CSV files must contain the 'Open Access' and 'DOI' columns.")
+    if "DOI" not in data.columns:
+        print("CSV files must contain a 'DOI' column.")
         return False
     return True
 
@@ -649,7 +650,10 @@ def process_dataset(data, output_dir, args, ctx):
     os.makedirs(output_dir, exist_ok=True)
     session = ctx["session"]
 
-    if args.include_non_oa:
+    no_oa_column = "Open Access" not in data.columns
+    if no_oa_column:
+        print("Note: no 'Open Access' column - processing every record with a DOI (as with --include-non-oa).")
+    if args.include_non_oa or no_oa_column:
         oa_data = data
     else:
         oa_data = data[data["Open Access"].notna() & (data["Open Access"].astype(str).str.strip() != "")]
@@ -659,8 +663,8 @@ def process_dataset(data, output_dir, args, ctx):
     total_oa = len(oa_data)
 
     print(f"\nTotal unique records: {total_records}")
-    if args.include_non_oa:
-        print(f"Records with a DOI (incl. those not marked OA in Scopus): {total_oa}")
+    if args.include_non_oa or no_oa_column:
+        print(f"Records with a DOI: {total_oa}")
     else:
         print(f"Records marked Open Access with a DOI: {total_oa}")
 
@@ -855,7 +859,10 @@ def process_dataset(data, output_dir, args, ctx):
 
     print("\n--- SUMMARY ---")
     print(f"Total unique records in CSV:            {total_records}")
-    print(f"Records marked as Open Access:          {total_oa}")
+    if args.include_non_oa or no_oa_column:
+        print(f"Records with a DOI:                     {total_oa}")
+    else:
+        print(f"Records marked as Open Access:          {total_oa}")
     print(f"Records after metadata filters:         {total_after_metadata}")
     if include_keywords or exclude_keywords:
         print(f"Rejected by keyword filter:             {rejected_by_keywords}")

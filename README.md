@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
-A command-line tool for researchers doing **systematic literature reviews (SLR)** and bibliometric analyses. It takes your **Scopus search export (CSV)**, applies your screening criteria, and automatically downloads the full texts (PDFs) of every article that has a **legal Open Access copy** — so you can start reading and screening instead of clicking through publisher pages one by one. The repository also covers the next stage of a review: **meta-prompts for synthesizing the downloaded corpus** in a RAG notebook such as NotebookLM (see [`prompts/`](#meta-prompts-for-rag-notebooks-prompts)).
+A command-line tool for researchers doing **systematic literature reviews (SLR)** and bibliometric analyses. It takes your **Scopus search export (CSV)** — or **any CSV with a DOI column, even a plain DOI list** — applies your screening criteria, and automatically downloads the full texts (PDFs) of every article that has a **legal Open Access copy** — so you can start reading and screening instead of clicking through publisher pages one by one. The repository also covers the next stage of a review: **meta-prompts for synthesizing the downloaded corpus** in a RAG notebook such as NotebookLM (see [`prompts/`](#meta-prompts-for-rag-notebooks-prompts)).
 
 > The tool downloads **only** content that its sources report as legally Open Access (publisher OA, institutional/subject repositories, PubMed Central, arXiv). It does not bypass paywalls, bot protection or captchas. Articles it cannot obtain are listed in `missing_articles.csv`, ready for interlibrary loan or a copy request to the authors.
 
@@ -10,7 +10,7 @@ A command-line tool for researchers doing **systematic literature reviews (SLR)*
 
 ## What it does
 
-1. **Reads and merges** every `.csv` Scopus export in a folder and removes duplicates by DOI (DOIs are normalized: case and `https://doi.org/` prefixes are handled).
+1. **Reads and merges** every `.csv` file in a folder (Scopus exports or plain DOI lists) and removes duplicates by DOI (DOIs are normalized: case and `https://doi.org/` prefixes are handled).
 2. **Filters** records by your criteria: year range, document type, citation count, Open Access type, excluded journals, and keywords (title + abstract).
 3. Optionally **fetches abstracts** (CrossRef, falling back to Semantic Scholar) for screening in Rayyan, ASReview, Excel, etc.
 4. **Finds a legal open copy** of each full text, asking sources in order and stopping at the first real PDF:
@@ -25,7 +25,7 @@ A command-line tool for researchers doing **systematic literature reviews (SLR)*
 - Python 3.9+
 - `pandas >= 2.0.0`, `requests >= 2.31.0` (see `requirements.txt`)
 - An email address — required by the free Unpaywall API ("polite pool"); no account or registration needed
-- Scopus CSV exports encoded as UTF-8, containing at least the `DOI` and `Open Access` columns
+- CSV files encoded as UTF-8 with at least a `DOI` column — a full Scopus export (recommended: `Title`, `Authors`, `Year`, `Cited by`, `Open Access` enable naming and filters), or just a list of DOIs
 
 ## Installation
 
@@ -52,6 +52,23 @@ python scopus-oa-downloader.py --folder examples --output-dir test-run --email y
 ```
 
 > **Tip:** `--include-non-oa` also looks up records Scopus does *not* flag as Open Access. Many of them have a legal green-OA copy (repository, accepted manuscript) that Scopus doesn't know about — for a literature review you usually want this on.
+
+### A plain DOI list (no Scopus export needed)
+
+Any CSV with a `DOI` column works. If there is no `Open Access` column, every record with a DOI is processed automatically (same as `--include-non-oa`):
+
+```csv
+DOI
+10.7717/peerj.4375
+10.48550/arXiv.1706.03762
+10.1038/nature14539
+```
+
+```bash
+python scopus-oa-downloader.py --folder dois --output-dir pdfs --email you@email.com
+```
+
+Without `Title`/`Authors`/`Year`/`Cited by` columns, files get fallback names (`00000_no_year_article_N.pdf`); add those columns if you want readable, citation-sorted file names. Metadata filters that need a missing column are skipped with a warning; abstracts and keyword filters still work (they fetch abstracts by DOI).
 
 ### Resuming a run
 
