@@ -30,8 +30,8 @@ A command-line tool for researchers doing **systematic literature reviews (SLR)*
 ## Installation
 
 ```bash
-git clone <this-repository-url>
-cd NEW
+git clone https://github.com/gfxmz/slr-scripts.git
+cd slr-scripts
 python -m venv .venv
 # Linux/macOS: source .venv/bin/activate   |   Windows: .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
@@ -139,7 +139,7 @@ The prompts are topic-specific examples, but their structure — parameters, int
 ## Repository layout
 
 ```
-NEW/
+slr-scripts/
 ├── scopus-oa-downloader.py        the tool
 ├── requirements.txt               Python dependencies
 ├── prompts/                       meta-prompts for RAG notebooks (NotebookLM)
