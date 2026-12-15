@@ -16,9 +16,12 @@ legally finds free, open versions of publications based on DOI. If Unpaywall
 has no working link, it falls back to other legal Open Access sources:
 OpenAlex, Semantic Scholar (incl. arXiv), Europe PMC, CORE (optional API
 key), BASE and OpenAIRE. Every download is checked to really be a PDF; HTML
-landing pages are followed via their citation_pdf_url tag. Articles that
-could not be obtained are listed in missing_articles.csv (for interlibrary
-loan / author requests; --request-drafts adds ready-to-send request emails).
+landing pages are followed via their citation_pdf_url tag. As a last resort,
+articles no OA source could provide can be requested from your own Sci-Hub
+scraping API server (--scihub-api-url; run one with
+"pip install scrapingapi && scrapingapi -s"). Articles that could not be
+obtained are listed in missing_articles.csv (for interlibrary loan / author
+requests; --request-drafts adds ready-to-send request emails).
 Optionally also fetches abstracts from CrossRef / Semantic Scholar.
 
 IMPORTANT: Unpaywall requires an email address in requests (the "polite
@@ -60,6 +63,7 @@ OPENAIRE_SEARCH_URL = "https://api.openaire.eu/search/publications"
 ARXIV_PDF_URL = "https://arxiv.org/pdf/{arxiv_id}"
 REQUEST_DELAY_SEC = 1.0  # delay between requests to be polite to the free APIs
 MAX_HTML_BYTES = 3_000_000  # how much of a landing page to read when looking for a PDF link
+SCIHUB_TIMEOUT_SEC = 180  # the scraping API fetches from Sci-Hub on demand - can take a while
 # Pages served instead of the file by anti-bot systems (Anubis, Cloudflare, captchas).
 # We do not try to get past them - the URL is reported so you can open it in a browser.
 BOT_CHECK_RE = re.compile(r"not a bot|just a moment|captcha|cf-browser-verification|are you a robot",
@@ -536,6 +540,55 @@ def find_and_download(doi, path, ctx):
     return False, None, reason, attempts, tried
 
 
+def find_and_download_scihub(doi, path, ctx):
+    """Last-resort fallback for articles no Open Access source could provide:
+    asks your Sci-Hub scraping API server for the PDF.
+
+    The server is the official scraper API (https://github.com/scdb-io/scrapingapi):
+    "pip install scrapingapi && scrapingapi -s" starts it (default http://127.0.0.1:5000),
+    POST /articles with {"doi": ...} returns the PDF bytes on success, 404 when the
+    article is not in Sci-Hub's database.
+
+    Returns (success, url_or_reason). If the server is not reachable at all, it is
+    disabled for the rest of the run (one-time note, like BASE) instead of failing
+    every remaining article."""
+    base = ctx.get("scihub_api_url")
+    if not base:
+        return False, "Sci-Hub fallback not configured"
+    if ctx.get("scihub_disabled"):
+        return False, "Sci-Hub API not reachable (skipped for this run)"
+    url = base.rstrip("/") + "/articles"
+    tmp_path = path + ".part"
+    resp = None
+    try:
+        resp = ctx["session"].post(url, json={"doi": doi}, timeout=SCIHUB_TIMEOUT_SEC)
+        if resp.status_code == 404:
+            return False, "not in Sci-Hub"
+        if resp.status_code != 200:
+            return False, f"HTTP {resp.status_code}"
+        content = resp.content
+        if b"%PDF" not in content[:1024]:
+            return False, "API response is not a PDF"
+        with open(tmp_path, "wb") as f:
+            f.write(content)
+        if os.path.getsize(tmp_path) < 1024 or not _pdf_complete(tmp_path):
+            return False, "truncated PDF (no %%EOF marker)"
+        os.replace(tmp_path, path)
+        return True, url
+    except requests.exceptions.ConnectionError:
+        ctx["scihub_disabled"] = True
+        print(f"Note: Sci-Hub scraping API not reachable at {base} - skipping Sci-Hub for this run "
+              "(start it with: scrapingapi -s, or fix --scihub-api-url).")
+        return False, "Sci-Hub API not reachable"
+    except Exception as e:
+        return False, str(e)
+    finally:
+        if resp is not None:
+            resp.close()
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
 def main():
     # On Windows, redirected output (pipe, Tee-Object, > file) uses the ANSI code page (e.g. cp1250),
     # which can't encode every character in titles/author names. Never crash on printing.
@@ -562,6 +615,11 @@ def main():
                              "in the output folder and skips DOIs whose PDF file still exists")
     parser.add_argument("--request-drafts", action="store_true",
                         help="Add a ready-to-send author request email draft to each row of missing_articles.csv")
+    parser.add_argument("--scihub-api-url", default=os.environ.get("SCIHUB_API_URL"),
+                        help="URL of a Sci-Hub scraping API server (default of the server itself: http://127.0.0.1:5000; "
+                             "or set env SCIHUB_API_URL). Run one yourself: pip install scrapingapi && scrapingapi -s. "
+                             "When set, articles that no Open Access source could provide are requested from it as a "
+                             "last resort - it is only tried after all legal OA sources have failed")
 
     # --- Filtering ---
     parser.add_argument("--year-from", type=int, default=None, help="Only articles published from this year (inclusive)")
@@ -587,9 +645,13 @@ def main():
 
     session = requests.Session()
     session.headers.update({"User-Agent": "Mozilla/5.0 (compatible; oa-slr-tools/1.0)"})
-    ctx = {"session": session, "email": args.email, "core_api_key": args.core_api_key}
+    ctx = {"session": session, "email": args.email, "core_api_key": args.core_api_key,
+           "scihub_api_url": args.scihub_api_url}
     if not args.core_api_key:
         print("Note: no CORE API key given (--core-api-key or CORE_API_KEY) - CORE will be skipped.\n")
+    if args.scihub_api_url:
+        print(f"Note: Sci-Hub fallback enabled - articles no OA source provides will be requested "
+              f"from the Sci-Hub scraping API at {args.scihub_api_url}.\n")
 
     if not args.per_csv:
         data = read_data(args.folder)
@@ -693,6 +755,7 @@ def process_dataset(data, output_dir, args, ctx):
     abstracts_missing = 0
     rejected_by_keywords = 0
     skipped_resumed = 0
+    scihub_tried = 0
 
     log_rows = []
     abstract_rows = []
@@ -824,6 +887,24 @@ def process_dataset(data, output_dir, args, ctx):
 
         success, source, info, attempts, tried_urls = find_and_download(doi, path, ctx)
 
+        # Sci-Hub fallback: only when every Open Access source failed.
+        if not success and ctx.get("scihub_api_url"):
+            scihub_tried += 1
+            print("    -> No OA copy - trying the Sci-Hub scraping API...")
+            sh_ok, sh_info = find_and_download_scihub(doi, path, ctx)
+            time.sleep(REQUEST_DELAY_SEC)
+            if sh_ok:
+                success = True
+                source = "Sci-Hub (API)"
+                info = sh_info
+            else:
+                attempts.append(f"Sci-Hub API: {sh_info}")
+                info = f"{info}; Sci-Hub API: {sh_info}"
+                if ctx.get("scihub_disabled"):
+                    print(f"    -> Sci-Hub API not reachable: {sh_info}")
+                else:
+                    print(f"    -> Sci-Hub API: {sh_info}")
+
         if success:
             print(f"    -> Downloaded via {source}: {filename}")
             downloaded += 1
@@ -876,6 +957,8 @@ def process_dataset(data, output_dir, args, ctx):
         print(f"Skipped, already downloaded (--resume): {skipped_resumed}")
     print(f"No OA version found in any source:      {no_pdf}")
     print(f"OA links found, but no PDF obtained:    {download_errors}")
+    if ctx.get("scihub_api_url"):
+        print(f"Sci-Hub API requested (last resort):       {scihub_tried}")
     if fetch_abstracts:
         print(f"Abstracts found:                        {abstracts_found}")
         print(f"Abstracts missing:                      {abstracts_missing}")

@@ -4,7 +4,7 @@
 
 A command-line tool for researchers doing **systematic literature reviews (SLR)** and bibliometric analyses. It takes your **Scopus search export (CSV)** — or **any CSV with a DOI column, even a plain DOI list** — applies your screening criteria, and automatically downloads the full texts (PDFs) of every article that has a **legal Open Access copy** — so you can start reading and screening instead of clicking through publisher pages one by one. A companion script, **`oa-slr-metadata.py`**, reconstructs a full Scopus-style bibliometric record from a bare DOI list (see [below](#bibliometric-metadata-from-a-doi-list-oa-slr-metadatapy)), and **`snowball.py`** grows the corpus by citation snowballing (see [below](#citation-snowballing-snowballpy)). The repository also covers the next stage of a review: **meta-prompts for synthesizing the downloaded corpus** in a RAG notebook such as NotebookLM (see [`prompts/`](#meta-prompts-for-rag-notebooks-prompts)).
 
-> The tool downloads **only** content that its sources report as legally Open Access (publisher OA, institutional/subject repositories, PubMed Central, arXiv). It does not bypass paywalls, bot protection or captchas. Articles it cannot obtain are listed in `missing_articles.csv`, ready for interlibrary loan or a copy request to the authors.
+> The tool downloads **only** content that its sources report as legally Open Access (publisher OA, institutional/subject repositories, PubMed Central, arXiv). It does not bypass paywalls, bot protection or captchas. Optionally, articles with no open copy anywhere can be requested from **your own Sci-Hub scraping API server** (`--scihub-api-url` — off by default, tried only after every OA source fails). Articles nothing could obtain are listed in `missing_articles.csv`, ready for interlibrary loan or a copy request to the authors.
 
 ---
 
@@ -16,9 +16,10 @@ A command-line tool for researchers doing **systematic literature reviews (SLR)*
 4. **Finds a legal open copy** of each full text, asking sources in order and stopping at the first real PDF:
    **Unpaywall → arXiv → OpenAlex → Semantic Scholar → Europe PMC → CORE (optional free key) → BASE → OpenAIRE**.
 5. **Verifies every download** is a complete PDF (`%PDF` header and `%%EOF` trailer); HTML landing pages are followed via their `citation_pdf_url` meta tag. Truncated files and bot-protection pages are rejected, never saved.
-6. **Names files** `Citations_Year_Title_Authors.pdf`, so your folder sorts by citation count out of the box.
-7. **Writes detailed logs**: `download_log.csv` (every record's outcome), `abstracts.csv` (optional), and `missing_articles.csv` — with links to open manually and, optionally, **ready-to-send author request emails** (`--request-drafts`).
-8. **Resumes interrupted runs**: logs are saved every 10 records and on exit; re-run with `--resume` and the same output folder to skip what you already have.
+6. **Optionally falls back to Sci-Hub** (`--scihub-api-url`): articles that *no* Open Access source could provide are requested from your own Sci-Hub scraping API server as a last resort — the legal OA chain is always tried first.
+7. **Names files** `Citations_Year_Title_Authors.pdf`, so your folder sorts by citation count out of the box.
+8. **Writes detailed logs**: `download_log.csv` (every record's outcome), `abstracts.csv` (optional), and `missing_articles.csv` — with links to open manually and, optionally, **ready-to-send author request emails** (`--request-drafts`).
+9. **Resumes interrupted runs**: logs are saved every 10 records and on exit; re-run with `--resume` and the same output folder to skip what you already have.
 
 ## Requirements
 
@@ -93,6 +94,7 @@ Skips articles whose PDF is already in the output folder (verified against `down
 | `--resume` | Skip articles already downloaded in a previous run |
 | `--abstracts` | Save fetched abstracts to `abstracts.csv` |
 | `--request-drafts` | Add author copy-request email drafts to `missing_articles.csv` |
+| `--scihub-api-url URL` | Sci-Hub fallback: URL of your scraping API server (e.g. `http://127.0.0.1:5000`, or env `SCIHUB_API_URL`); last resort after all OA sources fail |
 | `--core-api-key KEY` | Free CORE API key (or env `CORE_API_KEY`); enables CORE as a source |
 | `--per-csv` | Process each CSV separately into its own `pdf-<name>/` folder |
 | `--year-from / --year-to` | Publication year range |
@@ -128,8 +130,28 @@ For articles no open source has: request them via your library (**interlibrary l
 | [BASE](https://www.base-search.net) | repositories worldwide (some networks are refused; then skipped) | no |
 | [OpenAIRE](https://www.openaire.eu) | European repositories (OPEN instances with matching DOI only) | no |
 | [CrossRef](https://www.crossref.org) | abstracts | no |
+| [Sci-Hub](https://sci-hub.se) *(optional, last resort)* | full texts no OA source has — via your own [scraping API](https://github.com/scdb-io/scrapingapi) server (`--scihub-api-url`) | your own server |
 
 Requests are rate-limited (1 s delay) and retried with backoff on 429/5xx, to be polite to the free APIs.
+
+### Sci-Hub fallback (optional)
+
+For articles **no** Open Access source could provide, the tool can query Sci-Hub as a final step. It uses the official scraper API — a small server you run yourself, which does the Sci-Hub fetching (including mirror rotation and captcha handling) and answers `POST /articles` with the PDF bytes, or 404 when the article isn't in Sci-Hub's database:
+
+```bash
+pip install scrapingapi
+scrapingapi -s                                        # serves http://127.0.0.1:5000
+
+# in another terminal:
+python oa-slr-tools.py --folder data --output-dir pdfs --email you@email.com --scihub-api-url http://127.0.0.1:5000
+```
+
+- **Off by default** — enable it by giving `--scihub-api-url` (or the env var `SCIHUB_API_URL`); any other server implementing the same endpoint works too.
+- **Strictly a last resort**: the full legal OA chain (Unpaywall → … → OpenAIRE) is always tried first; Sci-Hub is only queried for articles that produced no PDF anywhere else.
+- Downloads are verified like every other source (`%PDF` + `%%EOF`), logged with `Source = "Sci-Hub (API)"` in `download_log.csv`, and counted in the summary; failures append their reason (e.g. `not in Sci-Hub`) to `missing_articles.csv`.
+- If the server isn't running, it's skipped for the whole run with a one-time note — no per-article delays.
+
+> **Note:** Sci-Hub copies are not indexed by legal-OA aggregators, so treat this as a convenience for your own reading/screening. Cite and screen as usual; the OA sources remain the "clean" route.
 
 ## Bibliometric metadata from a DOI list (`oa-slr-metadata.py`)
 
