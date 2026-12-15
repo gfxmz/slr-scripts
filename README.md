@@ -293,6 +293,37 @@ Three example meta-prompts are provided (from a research project on dark markets
 
 The prompts are topic-specific examples, but their structure — parameters, integrity rules, codebook, output structure — can be adapted to any review topic by editing the `PARAMETERS` section and the topic-specific codebook/outcome sections.
 
+# sci-hub-dl.py — a tool for downloading PDFs from Sci-Hub by DOI
+
+A standalone downloader for the **last-resort stage** of a literature review: give it DOIs and it fetches the full texts from **Sci-Hub mirrors**, handling the bot protection the mirrors use today. It complements `oa-slr-tools.py` (which downloads the *legal Open Access* copies first) — use it for the articles no OA source could provide.
+
+```bash
+python scihub-dl.py 10.1038/nature12373                      # one DOI
+python scihub-dl.py dois.csv --output-dir pdfs               # a CSV with a DOI column
+python scihub-dl.py data --output-dir pdfs                   # a folder of CSV/TXT files
+python scihub-dl.py 10.1038/nature12373 --mirrors sci-hub.al,sci-hub.pl
+```
+
+- **Input:** a single DOI, a CSV (any column named `DOI`, or the first column), a TXT with one DOI per line, or a folder of such files. `https://doi.org/...` prefixes are stripped; duplicates are removed.
+- **Output:** PDFs in `--output-dir` (default `./scihub_pdfs`), named after the file Sci-Hub serves; a `failed_dois.txt` retry list for anything that could not be obtained.
+- **Mirrors:** `--mirrors` takes a comma-separated list, tried in order (default `sci-hub.reatk.com, sci-hub.pl, sci-hub.al`). If one walls or times out, the next is used.
+- **Politeness:** `--delay` seconds between DOIs (default 4).
+
+### How it gets past the walls
+
+Sci-Hub mirrors protect themselves differently; the script detects and handles each case:
+
+| Wall | Where | Handling |
+|---|---|---|
+| **Altcha proof-of-work** ("Are you a robot?") | `sci-hub.pl` | Solved in-process: brute-forces `sha256(salt + number)` (~0.1 s), posts the base64 payload to `/captcha/solution/{id}`. The session cookie (valid for months) is cached in `<output-dir>/.scihub_session.json`, so a batch solves the captcha **once per mirror**, not per DOI. |
+| **Cloudflare Turnstile** | `sci-hub.reatk.com` | Detected and reported — needs one manual solve in a real browser; the `scihub_verified` cookie then lasts 30 min. Not solvable by script (by design). |
+| **Sci-Net request page** | `sci-hub.al` | Paper not in the database — the mirror asks you to request it from the Sci-Net community. Reported as "not in the database". |
+| **Shared storage host** | all mirrors | Final fallback: `https://sci.bban.top/pdf/{doi}.pdf` serves the PDF directly for any paper in Sci-Hub's collection, even when no mirror rendered an article page. |
+
+Every download is verified (`%PDF` header + `%%EOF` trailer) — HTML wall pages are never saved as PDFs.
+
+> **Note:** Sci-Hub copies are not indexed by legal-OA aggregators. Use them for your own reading and screening; the OA sources in `oa-slr-tools.py` remain the "clean" route.
+
 ## Repository layout
 
 ```
@@ -300,13 +331,15 @@ slr-scripts/
 ├── oa-slr-tools.py                full-text downloader (Scopus export or DOI list)
 ├── oa-slr-metadata.py             DOI list -> Scopus-style bibliometric CSV
 ├── snowball.py                    citation snowballing -> candidate queue
+├── scihub-dl.py                   Sci-Hub PDF downloader (DOI / CSV / folder)
 ├── requirements.txt               Python dependencies
 ├── prompts/                       meta-prompts for RAG notebooks (NotebookLM)
 │   ├── dark_markets_meta-analysis.md / .xml
 │   ├── dark_markets_theories_and_paradigms_review.md / .xml
 │   └── dark_markets_methodology_review.md / .xml
 ├── examples/
-│   └── sample_scopus_export.csv   4 records for a test run
+│   ├── sample_scopus_export.csv   4 records for a test run
+│   └── sample_scihub_dois.csv     3 DOIs for a scihub-dl.py test run
 ├── data/                          put your Scopus exports here (ignored by git)
 ├── .gitignore
 ├── LICENSE                        MIT

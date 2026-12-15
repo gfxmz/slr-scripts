@@ -18,6 +18,9 @@ abstracts.csv
 bibliometrics.csv
 candidates.csv
 *.state.json
+failed_dois.txt
+.scihub_session.json
+scihub_pdfs/
 run.log
 *.log
 
